@@ -1,33 +1,31 @@
-# Architectural Guidelines & Best Practices - Network Tracker
+# AGENTS.md — Network Tracker
 
-This document summarizes key architectural decisions and workflow rules for the Network Tracker project. All contributions and AI-generated code must adhere to these standards.
+## 1. Language policy
 
-## 1. Language Policy
-* **Technical Content**: All documentation, code, variable names, database schemas, and comments must be written in **English**.
-* **User Interface**: All user-facing strings, including menus, dialogs, labels, and general content, must be implemented in **German** (the project's target audience language).
+- **Technical content** (docs, code, variable names, schemas, comments): **English**.
+- **User interface** (all user-facing strings — menus, dialogs, labels, content): **German**.
 
-## 2. AI Interaction & Workflow Guidelines
-* **Full Code Output**: Always provide the complete, copy-pasteable code for any modified file. Avoid providing partial snippets or diffs.
-* **Proactive Rule Suggestion**: Suggest new rules whenever identifying recurring patterns or to avoid critical mistakes in the future.
+## 2. AI interaction & workflow
 
-## 3. Frontend & Client-Side Interactivity
-* **Styling**: Strictly use Tailwind CSS (v4) and daisyUI (v5). Do not write custom CSS in style blocks or separate files unless unavoidable.
-* **Technology Choice**: React with TypeScript bundled via Vite. Client-side routing is handled strictly by React Router.
-* **Form Handling**: Use `react-hook-form` coupled with `@hookform/resolvers` and `zod` for data schema validation.
-* **Type Safety Over Assertions**: Type assertions (`as any`) are prohibited for form mappings and response updates. Use proper structural definitions, typed utility handlers (e.g., `SubmitHandler<T>`), or explicitly assign object types matching the application data interface layer.
-* **Asynchronous Side Effects & Mount Safety**: Functions wrapped in `useEffect` that trigger state modifications instantly during rendering should be wrapped inside an async-safe callback container or deferred using structural execution flags (e.g., macro-task `setTimeout`) to prevent cascading layout paint cycles.
-* 
-## 4. Google API & Integration Standards
-* **Google People API**: Used to synchronize contact cards. Historical evaluation logs must be safely bundled into JSON format and written into the contact's `userDefined` custom fields array.
-* **Google Tasks API**: Used to generate follow-up tasks in the user's account based on chosen intervals (3, 6, 12 months), incorporating contextual notes and actionable web deep links.
-## Gates
+- **Full code output:** provide the complete copy-pasteable code for any modified file; avoid partial snippets or diffs.
+- **Proactive rule suggestion:** suggest new rules when identifying recurring patterns or risks of critical mistakes.
 
-Regeln dieser Ebene. Was nur ein Verzeichnis betrifft, gehört in die
-`AGENTS.md` **dieses** Verzeichnisses — sie wird geladen, wenn eine Datei
-daraus gelesen wird.
+## 3. Frontend
 
-Ein Plan in `docs/plans/` beginnt mit `**Status:** Plan | In Arbeit | Done |
-Empfehlung, nicht implementiert`.
+- **Styling:** Tailwind CSS v4 + daisyUI v5 only; no custom CSS in style blocks or separate files unless unavoidable.
+- **Stack:** React + TypeScript via Vite; client-side routing strictly via React Router.
+- **Forms:** `react-hook-form` + `@hookform/resolvers` + `zod` for schema validation.
+- **Type safety:** no `as any` (or similar assertions) for form mappings/response updates — use structural types, typed handlers (e.g. `SubmitHandler<T>`), or explicit assignments matching the data-interface layer.
+- **Async effects / mount safety:** `useEffect` bodies that mutate state immediately should run in an async-safe container or be deferred (structural flag / macro-task `setTimeout`) to prevent cascading layout paint cycles.
 
-Die kanonischen Agent-Regeln laufen über `ratchet` (Preset `agent-rules`):
-`ratchet check` vor jedem Commit und in der CI.
+## 4. Google integrations (`src/services/googleApi.ts`)
+
+- **People API:** when updating a contact, preserve all existing `userDefined` fields while adding/updating the JSON evaluation history. Current `updateContactHistory` (`src/services/googleApi.ts`) sends only the history field, so this is a requirement—not a description of current behavior.
+- **Tasks API:** follow-up tasks at 3/6/12-month intervals (see `src/data/schemas.ts`) need contextual notes and an actionable contact link using `/contacts?id=<encoded-id>`. `ContactList.tsx` currently ignores `?id`; do not assume the link opens/selects that contact until query handling is implemented.
+
+## Scripts and gates
+
+- `pnpm dev`, `pnpm preview`, `pnpm lint` / `pnpm lint:fix`; `pnpm build` runs `tsc -b` before Vite (no standalone typecheck). Use `pnpm run pack` for Repomix.
+- Put directory-specific rules in the local `AGENTS.md`, loaded on file read.
+- Start `docs/plans/` plans with `**Status:** Plan | In Arbeit | Done | Empfehlung, nicht implementiert`.
+- Run `ratchet check` (preset `agent-rules`) before every commit and in CI.
