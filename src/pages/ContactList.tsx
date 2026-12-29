@@ -2,11 +2,10 @@ import {useCallback, useEffect, useState, useSyncExternalStore} from 'react';
 import EvaluationModal from '../components/EvaluationModal';
 import {AppContact, EvaluationHistory, googleApi} from '../services/googleApi';
 import {googleAuth} from '../services/googleAuth';
-import {EvaluationWorkflow} from '../services/evaluationWorkflow';
-
-const evaluationWorkflow = new EvaluationWorkflow(googleApi);
+import {evaluationWorkflow} from '../services/evaluationSession';
 
 export default function ContactList() {
+  const [boundSession] = useState(googleAuth.peekToken);
   const operationState = useSyncExternalStore(evaluationWorkflow.subscribe, evaluationWorkflow.getSnapshot);
   const [contacts, setContacts] = useState<AppContact[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
@@ -18,12 +17,12 @@ export default function ContactList() {
   const [selectedSphere, setSelectedSphere] = useState<'PRIVAT' | 'BUSINESS'>('PRIVAT');
 
   const loadContacts = useCallback(async () => {
-    if (!googleAuth.isAuthenticated()) return;
+    if (!boundSession || googleAuth.peekToken() !== boundSession) return;
     setIsLoading(true);
     setError(null);
     try {
-      const data = await googleApi.fetchContacts();
-      setContacts(data);
+      const data = await googleApi.fetchContacts(boundSession);
+      if (googleAuth.peekToken() === boundSession) setContacts(data);
     } catch (err: unknown) {
       if (err instanceof Error) {
         setError(err.message || 'Fehler beim Laden der Kontakte.');
@@ -33,7 +32,7 @@ export default function ContactList() {
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [boundSession]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -57,14 +56,14 @@ export default function ContactList() {
       });
 
   const openEvaluation = (contact: AppContact, sphere: 'PRIVAT' | 'BUSINESS') => {
-    if (evaluationWorkflow.getSnapshot().kind !== 'idle') return;
+    if (googleAuth.peekToken() !== boundSession || evaluationWorkflow.getSnapshot().kind !== 'idle') return;
     setSelectedContact(contact);
     setSelectedSphere(sphere);
     setModalOpen(true);
   };
 
   const handleSaveEvaluation = async (formData: Record<string, string | number>) => {
-    if (!selectedContact || evaluationWorkflow.getSnapshot().kind !== 'idle') return;
+    if (!selectedContact || googleAuth.peekToken() !== boundSession || evaluationWorkflow.getSnapshot().kind !== 'idle') return;
 
     try {
       const values = Object.entries(formData)
@@ -103,7 +102,7 @@ export default function ContactList() {
 
       setModalOpen(false);
       setSelectedContact(null);
-      const result = await evaluationWorkflow.start(operation);
+      const result = await evaluationWorkflow.start(operation, boundSession);
       if (result) applyContact(result);
     } catch {
       setError('Die Evaluierung konnte nicht gestartet werden.');
@@ -111,25 +110,16 @@ export default function ContactList() {
   };
 
   const applyContact = (contact: AppContact) => {
-    setContacts(prev => prev.map(c => c.id === contact.id ? contact : c));
+    if (googleAuth.peekToken() === boundSession) setContacts(prev => prev.map(c => c.id === contact.id ? contact : c));
   };
 
   const resumeContact = async () => {
-    const result = await evaluationWorkflow.resumeContact();
+    const result = await evaluationWorkflow.resumeContact(boundSession);
     if (result) applyContact(result);
   };
 
-  useEffect(() => {
-    if (operationState.kind === 'idle') return;
-    const warn = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = '';
-    };
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [operationState]);
 
-  if (!googleAuth.isAuthenticated()) {
+  if (!boundSession || googleAuth.peekToken() !== boundSession) {
     return (
         <div className="hero min-h-[60vh] bg-base-100 rounded-3xl border border-base-300 shadow-sm mt-4">
           <div className="hero-content text-center max-w-2xl">
