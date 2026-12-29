@@ -1,9 +1,12 @@
-import {useCallback, useEffect, useState} from 'react';
+import {useCallback, useEffect, useState, useSyncExternalStore} from 'react';
 import EvaluationModal from '../components/EvaluationModal';
 import {AppContact, EvaluationHistory, googleApi} from '../services/googleApi';
 import {googleAuth} from '../services/googleAuth';
+import {evaluationWorkflow} from '../services/evaluationSession';
 
 export default function ContactList() {
+  const [boundSession] = useState(googleAuth.peekToken);
+  const operationState = useSyncExternalStore(evaluationWorkflow.subscribe, evaluationWorkflow.getSnapshot);
   const [contacts, setContacts] = useState<AppContact[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -14,12 +17,12 @@ export default function ContactList() {
   const [selectedSphere, setSelectedSphere] = useState<'PRIVAT' | 'BUSINESS'>('PRIVAT');
 
   const loadContacts = useCallback(async () => {
-    if (!googleAuth.isAuthenticated()) return;
+    if (!boundSession || googleAuth.peekToken() !== boundSession) return;
     setIsLoading(true);
     setError(null);
     try {
-      const data = await googleApi.fetchContacts();
-      setContacts(data);
+      const data = await googleApi.fetchContacts(boundSession);
+      if (googleAuth.peekToken() === boundSession) setContacts(data);
     } catch (err: unknown) {
       if (err instanceof Error) {
         setError(err.message || 'Fehler beim Laden der Kontakte.');
@@ -29,7 +32,7 @@ export default function ContactList() {
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [boundSession]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -38,7 +41,8 @@ export default function ContactList() {
     return () => clearTimeout(timer);
   }, [loadContacts]);
 
-  const filteredContacts = [...contacts]
+  const latest = operationState.kind === 'retry-contact' ? operationState.latest : undefined;
+  const filteredContacts = contacts.map(contact => latest && latest.id === contact.id ? latest : contact)
       .filter((contact) => {
         const fullName = `${contact.firstName} ${contact.lastName}`.toLowerCase();
         const email = contact.email.toLowerCase();
@@ -52,13 +56,14 @@ export default function ContactList() {
       });
 
   const openEvaluation = (contact: AppContact, sphere: 'PRIVAT' | 'BUSINESS') => {
+    if (googleAuth.peekToken() !== boundSession || evaluationWorkflow.getSnapshot().kind !== 'idle') return;
     setSelectedContact(contact);
     setSelectedSphere(sphere);
     setModalOpen(true);
   };
 
   const handleSaveEvaluation = async (formData: Record<string, string | number>) => {
-    if (!selectedContact) return;
+    if (!selectedContact || googleAuth.peekToken() !== boundSession || evaluationWorkflow.getSnapshot().kind !== 'idle') return;
 
     try {
       const values = Object.entries(formData)
@@ -87,32 +92,34 @@ export default function ContactList() {
         taskId: undefined
       };
 
-      newHistoryItem.taskId = await googleApi.createFollowUpTask(
-          contactName,
-          selectedContact.id,
-          commentForTask,
-          parseInt(String(formData.interval), 10)
-      );
-
-      const updatedHistory: EvaluationHistory[] = [newHistoryItem, ...selectedContact.evaluationHistory];
-      const newEtag = await googleApi.updateContactHistory(selectedContact.id, selectedContact.etag, updatedHistory);
-
-      setContacts(prev => prev.map(c => {
-        if (c.id === selectedContact.id) {
-          return { ...c, etag: newEtag, evaluationHistory: updatedHistory };
-        }
-        return c;
-      }));
+      const operation = {
+        contactId: selectedContact.id,
+        contactName,
+        history: newHistoryItem,
+        taskComment: commentForTask,
+        months: parseInt(String(formData.interval), 10),
+      };
 
       setModalOpen(false);
       setSelectedContact(null);
-    } catch (err) {
-      console.error(err);
-      alert('Fehler beim Speichern der Evaluierung. Bitte prüfen Sie die Console.');
+      const result = await evaluationWorkflow.start(operation, boundSession);
+      if (result) applyContact(result);
+    } catch {
+      setError('Die Evaluierung konnte nicht gestartet werden.');
     }
   };
 
-  if (!googleAuth.isAuthenticated()) {
+  const applyContact = (contact: AppContact) => {
+    if (googleAuth.peekToken() === boundSession) setContacts(prev => prev.map(c => c.id === contact.id ? contact : c));
+  };
+
+  const resumeContact = async () => {
+    const result = await evaluationWorkflow.resumeContact(boundSession);
+    if (result) applyContact(result);
+  };
+
+
+  if (!boundSession || googleAuth.peekToken() !== boundSession) {
     return (
         <div className="hero min-h-[60vh] bg-base-100 rounded-3xl border border-base-300 shadow-sm mt-4">
           <div className="hero-content text-center max-w-2xl">
@@ -151,6 +158,27 @@ export default function ContactList() {
         </div>
 
         {error && <div className="alert alert-error shadow-sm">{error}</div>}
+        {operationState.kind === 'idle' && operationState.error === 'preflight' && (
+          <div className="alert alert-error" role="alert">Der Kontakt konnte nicht sicher geladen werden. Es wurde keine Aufgabe erstellt. Bitte synchronisieren und erneut versuchen.</div>
+        )}
+        {operationState.kind === 'working' && (
+          <div className="alert" role="status">Evaluierung für {operationState.contactName} wird gespeichert …</div>
+        )}
+        {operationState.kind === 'retry-contact' && (
+          <div className="alert alert-warning flex flex-wrap" role="alert">
+            <div>
+              <p>Die Aufgabe für {operationState.pending.operation.contactName} wurde erstellt, aber die Bewertung konnte nicht sicher gespeichert werden.</p>
+              <p>Der Kontakt wird vor dem erneuten Speichern neu geladen. Dabei wird keine weitere Aufgabe erstellt.</p>
+              <p>Bitte die Seite bis zum Abschluss nicht neu laden.</p>
+            </div>
+            <button type="button" className="btn btn-sm" onClick={() => void resumeContact()}>Bewertung erneut speichern</button>
+          </div>
+        )}
+        {operationState.kind === 'uncertain-task' && (
+          <div className="alert alert-warning" role="alert">
+            Für {operationState.contactName} ist unklar, ob Google die Aufgabe erstellt hat. Bitte zuerst in Google Tasks kontrollieren. Es wird keine weitere Aufgabe automatisch erstellt. Die Evaluierung bleibt bis zur manuellen Klärung und einem Neuladen der Seite gesperrt.
+          </div>
+        )}
 
         <div className="bg-base-100 p-6 rounded-2xl shadow-md border border-base-300 space-y-4">
           <div className="w-full max-w-md">
@@ -216,6 +244,7 @@ export default function ContactList() {
                             <div className="inline-flex gap-2">
                               <button
                                   onClick={() => openEvaluation(contact, 'BUSINESS')}
+                                  disabled={operationState.kind !== 'idle'}
                                   className="btn btn-sm btn-secondary btn-outline shadow-sm hover:scale-105 transition-transform"
                                   title="Business Netzwerk evaluieren"
                               >
@@ -223,6 +252,7 @@ export default function ContactList() {
                               </button>
                               <button
                                   onClick={() => openEvaluation(contact, 'PRIVAT')}
+                                  disabled={operationState.kind !== 'idle'}
                                   className="btn btn-sm btn-primary btn-outline shadow-sm hover:scale-105 transition-transform"
                                   title="Privates Netzwerk evaluieren"
                               >
