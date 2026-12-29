@@ -95,11 +95,11 @@ export default function ContactList() {
       );
 
       const updatedHistory: EvaluationHistory[] = [newHistoryItem, ...selectedContact.evaluationHistory];
-      const newEtag = await googleApi.updateContactHistory(selectedContact.id, selectedContact.etag, updatedHistory);
+      const contactMetadata = await googleApi.updateContactHistory(selectedContact, updatedHistory);
 
       setContacts(prev => prev.map(c => {
         if (c.id === selectedContact.id) {
-          return { ...c, etag: newEtag, evaluationHistory: updatedHistory };
+          return { ...c, ...contactMetadata, evaluationHistory: updatedHistory };
         }
         return c;
       }));

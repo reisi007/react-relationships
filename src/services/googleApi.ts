@@ -1,6 +1,6 @@
 import { googleAuth } from './googleAuth';
 
-const HISTORY_KEY = 'network_tracker_history';
+import { buildContactUpdate, HISTORY_KEY, type ContactSource, type UserDefined } from './contactUpdate';
 
 export interface EvaluationHistory {
   timestamp: string;
@@ -14,6 +14,8 @@ export interface EvaluationHistory {
 export interface AppContact {
   id: string; // resourceName (e.g., people/c12345)
   etag: string;
+  sources: ContactSource[];
+  userDefined: UserDefined[];
   firstName: string;
   lastName: string;
   email: string;
@@ -25,7 +27,8 @@ interface GooglePerson {
   etag: string;
   names?: { givenName?: string; familyName?: string; displayName?: string }[];
   emailAddresses?: { value?: string }[];
-  userDefined?: { key: string; value: string }[];
+  metadata?: { sources?: ContactSource[] };
+  userDefined?: UserDefined[];
 }
 
 export const googleApi = {
@@ -35,7 +38,7 @@ export const googleApi = {
 
     // Fetch up to 1000 contacts for the MVP
     const response = await fetch(
-      'https://people.googleapis.com/v1/people/me/connections?personFields=names,emailAddresses,userDefined&pageSize=1000',
+      'https://people.googleapis.com/v1/people/me/connections?personFields=metadata,names,emailAddresses,userDefined&pageSize=1000',
       {
         headers: { Authorization: `Bearer ${token}` },
       }
@@ -67,6 +70,8 @@ export const googleApi = {
       return {
         id: person.resourceName,
         etag: person.etag,
+        sources: person.metadata?.sources ?? [],
+        userDefined,
         firstName: names.givenName || '',
         lastName: names.familyName || '',
         email: emails.value || 'Keine E-Mail',
@@ -77,26 +82,14 @@ export const googleApi = {
     });
   },
 
-  async updateContactHistory(resourceName: string, etag: string, history: EvaluationHistory[]): Promise<string> {
+  async updateContactHistory(contact: AppContact, history: EvaluationHistory[]): Promise<Pick<AppContact, 'etag' | 'sources' | 'userDefined'>> {
     const token = googleAuth.getToken();
     if (!token) throw new Error('Not authenticated');
 
-    // Stringify the history array for storage
-    const historyString = JSON.stringify(history);
-
-    // We must pass the existing userDefined fields, updating/adding our specific key
-    const updateBody = {
-      etag: etag,
-      userDefined: [
-        {
-          key: HISTORY_KEY,
-          value: historyString
-        }
-      ]
-    };
+    const updateBody = buildContactUpdate(contact.sources, contact.userDefined, history);
 
     const response = await fetch(
-      `https://people.googleapis.com/v1/${resourceName}:updateContact?updatePersonFields=userDefined`,
+      `https://people.googleapis.com/v1/${contact.id}:updateContact?updatePersonFields=userDefined&personFields=metadata,userDefined`,
       {
         method: 'PATCH',
         headers: {
@@ -113,8 +106,12 @@ export const googleApi = {
       throw new Error('Failed to update contact history');
     }
 
-    const data = await response.json();
-    return data.etag; // Return new etag for state update
+    const data: GooglePerson = await response.json();
+    return {
+      etag: data.etag,
+      sources: data.metadata?.sources ?? [],
+      userDefined: data.userDefined ?? updateBody.userDefined,
+    };
   },
 
   async createFollowUpTask(contactName: string, contactId: string, comment: string, months: number): Promise<string> {
