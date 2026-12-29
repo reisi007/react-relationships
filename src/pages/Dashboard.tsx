@@ -22,7 +22,7 @@ export default function Dashboard() {
       if (boundSession && googleAuth.peekToken() === boundSession) {
         setIsLoading(true);
         try {
-          const data = await googleApi.fetchContacts(boundSession);
+          const data = await googleApi.fetchContacts(boundSession, () => { if (googleAuth.peekToken() !== boundSession) throw new Error('Session changed'); });
           if (googleAuth.peekToken() === boundSession) setContacts(data);
         } catch (error) {
           console.error("Failed to load contacts for dashboard", error);

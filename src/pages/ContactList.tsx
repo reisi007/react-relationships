@@ -3,6 +3,7 @@ import EvaluationModal from '../components/EvaluationModal';
 import {AppContact, EvaluationHistory, googleApi} from '../services/googleApi';
 import {googleAuth} from '../services/googleAuth';
 import {evaluationWorkflow} from '../services/evaluationSession';
+import {hasEvaluationJournal} from '../services/evaluationJournal';
 
 export default function ContactList() {
   const [boundSession] = useState(googleAuth.peekToken);
@@ -21,7 +22,7 @@ export default function ContactList() {
     setIsLoading(true);
     setError(null);
     try {
-      const data = await googleApi.fetchContacts(boundSession);
+      const data = await googleApi.fetchContacts(boundSession, () => { if (googleAuth.peekToken() !== boundSession) throw new Error('Session changed'); });
       if (googleAuth.peekToken() === boundSession) setContacts(data);
     } catch (err: unknown) {
       if (err instanceof Error) {
@@ -41,7 +42,7 @@ export default function ContactList() {
     return () => clearTimeout(timer);
   }, [loadContacts]);
 
-  const latest = operationState.kind === 'retry-contact' ? operationState.latest : undefined;
+  const latest = operationState.kind === 'retry-contact' || operationState.kind === 'durable-pending' ? operationState.latest : undefined;
   const filteredContacts = contacts.map(contact => latest && latest.id === contact.id ? latest : contact)
       .filter((contact) => {
         const fullName = `${contact.firstName} ${contact.lastName}`.toLowerCase();
@@ -98,6 +99,7 @@ export default function ContactList() {
         history: newHistoryItem,
         taskComment: commentForTask,
         months: parseInt(String(formData.interval), 10),
+        expectedEtag: selectedContact.etag,
       };
 
       setModalOpen(false);
@@ -111,6 +113,18 @@ export default function ContactList() {
 
   const applyContact = (contact: AppContact) => {
     if (googleAuth.peekToken() === boundSession) setContacts(prev => prev.map(c => c.id === contact.id ? contact : c));
+  };
+
+  const canResume = (contact: AppContact) => hasEvaluationJournal(contact) || evaluationWorkflow.hasDeferredContact(contact.id, boundSession);
+
+  const leavePending = () => {
+    const latest = evaluationWorkflow.leavePending(boundSession);
+    if (latest) applyContact(latest);
+  };
+
+  const resumeSavedContact = async (id: string) => {
+    const result = await evaluationWorkflow.resumeSavedContact(id, boundSession);
+    if (result) applyContact(result);
   };
 
   const resumeContact = async () => {
@@ -159,10 +173,23 @@ export default function ContactList() {
 
         {error && <div className="alert alert-error shadow-sm">{error}</div>}
         {operationState.kind === 'idle' && operationState.error === 'preflight' && (
-          <div className="alert alert-error" role="alert">Der Kontakt konnte nicht sicher geladen werden. Es wurde keine Aufgabe erstellt. Bitte synchronisieren und erneut versuchen.</div>
+          <div className="alert alert-error" role="alert">Der Kontakt konnte nicht sicher geladen werden oder war nicht mehr aktuell. Bitte synchronisieren, vorhandene Vorgänge prüfen und erneut versuchen.</div>
         )}
         {operationState.kind === 'working' && (
           <div className="alert" role="status">Evaluierung für {operationState.contactName} wird gespeichert …</div>
+        )}
+        {operationState.kind === 'durable-pending' && (
+          <div className="alert alert-warning flex flex-wrap" role="alert">
+            <div>
+              <p>Für {operationState.journal.operation.contactName} ist eine Bewertung noch offen.</p>
+              <p>Gespeicherte Vorgänge werden beim erneuten Prüfen sicher fortgesetzt. Bei unklarem Aufgabenergebnis wird nur nach der vorhandenen Aufgabe gesucht, niemals automatisch eine zweite erstellt.</p>
+              <p>Falls keine eindeutige Aufgabe gefunden wird, bleibt der Vorgang absichtlich offen. Bitte in Google Tasks prüfen und später erneut prüfen.</p>
+            </div>
+            <div className="flex gap-2 flex-wrap">
+              <button type="button" className="btn btn-sm" onClick={() => void resumeContact()}>Vorgang prüfen und fortsetzen</button>
+              <button type="button" className="btn btn-sm btn-outline" onClick={leavePending}>Offen lassen und andere Kontakte bearbeiten</button>
+            </div>
+          </div>
         )}
         {operationState.kind === 'retry-contact' && (
           <div className="alert alert-warning flex flex-wrap" role="alert">
@@ -242,9 +269,12 @@ export default function ContactList() {
                           </td>
                           <td className="text-right align-middle">
                             <div className="inline-flex gap-2">
+                              {canResume(contact) && (
+                                <button type="button" className="btn btn-warning btn-sm" disabled={operationState.kind !== 'idle'} onClick={() => void resumeSavedContact(contact.id)}>Offenen Vorgang fortsetzen</button>
+                              )}
                               <button
                                   onClick={() => openEvaluation(contact, 'BUSINESS')}
-                                  disabled={operationState.kind !== 'idle'}
+                                  disabled={operationState.kind !== 'idle' || canResume(contact)}
                                   className="btn btn-sm btn-secondary btn-outline shadow-sm hover:scale-105 transition-transform"
                                   title="Business Netzwerk evaluieren"
                               >
@@ -252,7 +282,7 @@ export default function ContactList() {
                               </button>
                               <button
                                   onClick={() => openEvaluation(contact, 'PRIVAT')}
-                                  disabled={operationState.kind !== 'idle'}
+                                  disabled={operationState.kind !== 'idle' || canResume(contact)}
                                   className="btn btn-sm btn-primary btn-outline shadow-sm hover:scale-105 transition-transform"
                                   title="Privates Netzwerk evaluieren"
                               >
