@@ -7,12 +7,14 @@ export interface EvaluationOperation {
   history: EvaluationHistory;
   taskComment: string;
   months: number;
+  expectedEtag?: string;
 }
 
 export interface WorkflowApi {
   fetchContact(id: string): Promise<AppContact>;
-  createFollowUpTask(name: string, id: string, comment: string, months: number): Promise<string>;
-  updateContactHistory(contact: AppContact, history: EvaluationHistory[]): Promise<Pick<AppContact, 'etag' | 'sources' | 'userDefined'>>;
+  createFollowUpTask(name: string, id: string, comment: string, months: number, operationId?: string): Promise<string>;
+  updateContactHistory(contact: AppContact, history: EvaluationHistory[], journal?: string | null): Promise<Pick<AppContact, 'etag' | 'sources' | 'userDefined'>>;
+  findTasksByMarker?(operationId: string): Promise<string[]>;
 }
 
 interface PendingOperation {
@@ -26,7 +28,8 @@ export type EvaluationState =
   | { kind: 'idle'; error?: 'preflight' }
   | { kind: 'working'; contactName: string }
   | { kind: 'retry-contact'; pending: PendingOperation; latest?: AppContact }
-  | { kind: 'uncertain-task'; contactName: string };
+  | { kind: 'uncertain-task'; contactName: string }
+  | { kind: 'durable-pending'; journal: import('./evaluationJournal').EvaluationJournal; latest?: AppContact; knownTaskId?: string };
 
 /** Page-lifetime coordinator; known Tasks IDs survive contact failures and SPA navigation. */
 export class EvaluationWorkflow {
