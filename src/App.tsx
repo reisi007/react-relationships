@@ -78,8 +78,11 @@ export default function App() {
         {operation.kind !== 'idle' && (
           <div className="alert alert-warning mb-4" role="status">
             {operation.kind === 'blocked-session'
-              ? 'Ein ausstehender Vorgang kann erst in seiner ursprünglichen Anmeldesitzung fortgesetzt werden. Keine weiteren Bewertungen starten.'
+              ? 'Die ursprüngliche Anmeldesitzung ist nicht mehr aktiv. Ein laufender Vorgang bleibt im ursprünglichen Konto erhalten.'
               : 'Ein Vorgang ist noch nicht abgeschlossen. Bitte Seite nicht neu laden. '}
+            {operation.kind === 'blocked-session' && isAuthenticated && (
+              <button type="button" className="btn btn-sm" onClick={() => evaluationWorkflow.releaseBlockedView(googleAuth.peekToken())}>Aktuelle Kontoansicht öffnen</button>
+            )}
             <Link className="link" to="/contacts">Zur Kontaktliste</Link>
           </div>
         )}
