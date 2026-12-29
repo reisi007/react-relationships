@@ -9,7 +9,7 @@ export interface EvaluationOperation {
   months: number;
 }
 
-interface WorkflowApi {
+export interface WorkflowApi {
   fetchContact(id: string): Promise<AppContact>;
   createFollowUpTask(name: string, id: string, comment: string, months: number): Promise<string>;
   updateContactHistory(contact: AppContact, history: EvaluationHistory[]): Promise<Pick<AppContact, 'etag' | 'sources' | 'userDefined'>>;
@@ -19,6 +19,8 @@ interface PendingOperation {
   operation: EvaluationOperation;
   taskId: string;
 }
+
+export class EvaluationSessionChanged extends Error {}
 
 export type EvaluationState =
   | { kind: 'idle'; error?: 'preflight' }
@@ -71,9 +73,14 @@ export class EvaluationWorkflow {
     try {
       taskId = await this.api.createFollowUpTask(operation.contactName, operation.contactId, operation.taskComment, operation.months);
       if (!taskId) throw new Error('Missing task ID');
-    } catch {
-      // A transport failure may conceal a successful POST. Never replay it automatically.
-      this.setState({ kind: 'uncertain-task', contactName: operation.contactName });
+    } catch (error) {
+      // A known session mismatch was rejected before dispatch: no POST happened.
+      if (error instanceof EvaluationSessionChanged) {
+        this.setState({ kind: 'idle', error: 'preflight' });
+      } else {
+        // A transport failure may conceal a successful POST. Never replay it automatically.
+        this.setState({ kind: 'uncertain-task', contactName: operation.contactName });
+      }
       return null;
     }
     return this.saveContact({ operation, taskId }, fresh);
