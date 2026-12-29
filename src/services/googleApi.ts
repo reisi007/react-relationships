@@ -1,3 +1,4 @@
+import { marker } from './evaluationJournal.ts';
 import { buildContactUpdate, HISTORY_KEY, type ContactSource, type UserDefined } from './contactUpdate.ts';
 
 export interface EvaluationHistory {
@@ -7,6 +8,7 @@ export interface EvaluationHistory {
   sphere: 'PRIVAT' | 'BUSINESS';
   comment: string;
   taskId?: string;
+  operationId?: string;
 }
 
 export interface AppContact {
@@ -44,7 +46,8 @@ function toContact(person: GooglePerson, strictHistory = false): AppContact {
         typeof entry.score === 'number' && typeof entry.tier === 'number' &&
         (entry.sphere === 'PRIVAT' || entry.sphere === 'BUSINESS') &&
         typeof entry.comment === 'string' &&
-        (entry.taskId === undefined || typeof entry.taskId === 'string'))) {
+        (entry.taskId === undefined || typeof entry.taskId === 'string') &&
+        (entry.operationId === undefined || typeof entry.operationId === 'string'))) {
         throw new Error('Invalid evaluation history');
       }
       evaluationHistory = parsed;
@@ -69,24 +72,23 @@ function toContact(person: GooglePerson, strictHistory = false): AppContact {
 }
 
 export const googleApi = {
-  async fetchContacts(token: string): Promise<AppContact[]> {
-
-    // Fetch up to 1000 contacts for the MVP
-    const response = await fetch(
-      'https://people.googleapis.com/v1/people/me/connections?personFields=metadata,names,emailAddresses,userDefined&pageSize=1000',
-      {
-        headers: { Authorization: `Bearer ${token}` },
-      }
-    );
-
-    if (!response.ok) {
-      throw new Error('Failed to fetch contacts from Google People API');
-    }
-
-    const data = await response.json();
-    const connections = data.connections || [];
-
-    return connections.map((person: GooglePerson) => toContact(person));
+  async fetchContacts(token: string, assertSession: () => void = () => {}): Promise<AppContact[]> {
+    const contacts: AppContact[] = [];
+    let pageToken: string | undefined;
+    const seen = new Set<string>();
+    do {
+      const url = new URL('https://people.googleapis.com/v1/people/me/connections?personFields=metadata,names,emailAddresses,userDefined&pageSize=1000');
+      if (pageToken) url.searchParams.set('pageToken', pageToken);
+      assertSession();
+      const response = await fetch(url.toString(), { headers: { Authorization: `Bearer ${token}` } });
+      if (!response.ok) throw new Error('Failed to fetch contacts from Google People API');
+      const data: { connections?: GooglePerson[]; nextPageToken?: string } = await response.json();
+      contacts.push(...(data.connections ?? []).map(person => toContact(person)));
+      pageToken = data.nextPageToken;
+      if (pageToken && seen.has(pageToken)) throw new Error('Invalid contacts pagination');
+      if (pageToken) seen.add(pageToken);
+    } while (pageToken);
+    return contacts;
   },
 
   async fetchContact(resourceName: string, token: string): Promise<AppContact> {
@@ -100,9 +102,9 @@ export const googleApi = {
     return toContact(data, true);
   },
 
-  async updateContactHistory(contact: AppContact, history: EvaluationHistory[], token: string): Promise<Pick<AppContact, 'etag' | 'sources' | 'userDefined'>> {
+  async updateContactHistory(contact: AppContact, history: EvaluationHistory[], token: string, journal?: string | null): Promise<Pick<AppContact, 'etag' | 'sources' | 'userDefined'>> {
 
-    const updateBody = buildContactUpdate(contact.sources, contact.userDefined, history);
+    const updateBody = buildContactUpdate(contact.sources, contact.userDefined, history, journal);
 
     const response = await fetch(
       `https://people.googleapis.com/v1/${contact.id}:updateContact?updatePersonFields=userDefined&personFields=metadata,userDefined`,
@@ -130,7 +132,35 @@ export const googleApi = {
     };
   },
 
-  async createFollowUpTask(contactName: string, contactId: string, comment: string, months: number, token: string): Promise<string> {
+  async findTasksByMarker(operationId: string, token: string, assertSession: () => void = () => {}): Promise<string[]> {
+    const matches: string[] = [];
+    const needle = marker(operationId);
+    const readPages = async <T>(baseUrl: string, visit: (item: T) => Promise<void>): Promise<void> => {
+      let pageToken: string | undefined;
+      const seen = new Set<string>();
+      do {
+        const url = new URL(baseUrl);
+        if (pageToken) url.searchParams.set('pageToken', pageToken);
+        assertSession();
+        const response = await fetch(url.toString(), { headers: { Authorization: `Bearer ${token}` } });
+        if (!response.ok) throw new Error('Failed to reconcile tasks');
+        const page: { items?: T[]; nextPageToken?: string } = await response.json();
+        for (const item of page.items ?? []) await visit(item);
+        pageToken = page.nextPageToken;
+        if (pageToken && seen.has(pageToken)) throw new Error('Invalid task pagination');
+        if (pageToken) seen.add(pageToken);
+      } while (pageToken);
+    };
+    await readPages<{ id: string }>('https://tasks.googleapis.com/tasks/v1/users/@me/lists?maxResults=100', async list => {
+      await readPages<{ id: string; notes?: string }>(
+        `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(list.id)}/tasks?maxResults=100&showCompleted=true&showHidden=true`,
+        async task => { if (task.notes?.split('\n').includes(needle)) matches.push(task.id); },
+      );
+    });
+    return matches;
+  },
+
+  async createFollowUpTask(contactName: string, contactId: string, comment: string, months: number, token: string, operationId?: string): Promise<string> {
 
     const dueDate = new Date();
     dueDate.setMonth(dueDate.getMonth() + months);
@@ -139,7 +169,7 @@ export const googleApi = {
     
     const taskBody = {
       title: `[Netzwerk-Re-Evaluierung] - ${contactName}`,
-      notes: `Letzte Evaluierung: ${comment}\n\nLink zum Kontakt: ${appUrl}`,
+      notes: `Letzte Evaluierung: ${comment}\n\nLink zum Kontakt: ${appUrl}${operationId ? '\n' + marker(operationId) : ''}`,
       due: dueDate.toISOString(),
     };
 
