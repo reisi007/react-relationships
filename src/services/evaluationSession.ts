@@ -1,3 +1,4 @@
+import { DurableEvaluationWorkflow } from './durableEvaluationWorkflow';
 import { SessionEvaluationWorkflow } from './sessionEvaluationWorkflow';
 import { googleAuth } from './googleAuth';
 import { googleApi } from './googleApi';
@@ -7,7 +8,11 @@ export const evaluationWorkflow = new SessionEvaluationWorkflow(
   googleAuth.subscribeSession,
   token => ({
     fetchContact: id => googleApi.fetchContact(id, token),
-    createFollowUpTask: (name, id, comment, months) => googleApi.createFollowUpTask(name, id, comment, months, token),
-    updateContactHistory: (contact, history) => googleApi.updateContactHistory(contact, history, token),
+    createFollowUpTask: (name, id, comment, months, operationId) => googleApi.createFollowUpTask(name, id, comment, months, token, operationId),
+    updateContactHistory: (contact, history, journal) => googleApi.updateContactHistory(contact, history, token, journal),
+    findTasksByMarker: operationId => googleApi.findTasksByMarker(operationId, token, () => {
+      if (googleAuth.peekToken() !== token) throw new Error('Session changed');
+    }),
   }),
+  api => new DurableEvaluationWorkflow(api),
 );
