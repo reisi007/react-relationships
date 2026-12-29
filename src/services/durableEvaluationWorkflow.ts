@@ -3,10 +3,26 @@ import type { EvaluationOperation, EvaluationState, WorkflowApi } from './evalua
 import { buildContactUpdate } from './contactUpdate.ts';
 import { readEvaluationJournal, type EvaluationJournal } from './evaluationJournal.ts';
 
+/** Google Tasks preserves the due date's UTC calendar day, not its time. */
+export function evaluationDueDate(timestamp: string, months: number): string {
+  const date = new Date(timestamp);
+  if (!Number.isFinite(date.getTime()) || ![3, 6, 12].includes(months)) throw new Error('Invalid evaluation due date');
+  const day = date.getUTCDate();
+  date.setUTCDate(1);
+  date.setUTCMonth(date.getUTCMonth() + months);
+  const end = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
+  date.setUTCDate(Math.min(day, end));
+  date.setUTCHours(0, 0, 0, 0);
+  return date.toISOString();
+}
+
+type DeferredEvaluation = { journal: EvaluationJournal; knownTaskId?: string; latest?: AppContact };
+
 /** Contact-source-etag CAS is the distributed reservation; never replay a posting journal. */
 export class DurableEvaluationWorkflow {
   private state: EvaluationState = { kind: 'idle' };
   private readonly listeners = new Set<() => void>();
+  private readonly deferred = new Map<string, DeferredEvaluation>();
   private readonly api: WorkflowApi;
   private readonly makeId: () => string;
 
@@ -26,6 +42,7 @@ export class DurableEvaluationWorkflow {
   }
 
   private complete(contact: AppContact): AppContact {
+    this.deferred.delete(contact.id);
     this.publish({ kind: 'idle' });
     return contact;
   }
@@ -51,8 +68,26 @@ export class DurableEvaluationWorkflow {
     return null;
   }
 
+  hasDeferredContact(id: string): boolean {
+    return this.deferred.has(id);
+  }
+
+  leavePending(): AppContact | null {
+    if (this.state.kind !== 'durable-pending') return null;
+    const { journal, knownTaskId, latest } = this.state;
+    // Keep this known ID/page-local safety lock, never delete or modify the remote journal.
+    this.deferred.set(journal.operation.contactId, { journal, knownTaskId, latest });
+    this.publish({ kind: 'idle' });
+    return latest ?? null;
+  }
+
   async start(operation: EvaluationOperation): Promise<AppContact | null> {
     if (this.state.kind !== 'idle') return null;
+    const previous = this.deferred.get(operation.contactId);
+    if (previous) {
+      this.publish({ kind: 'durable-pending', ...previous });
+      return null;
+    }
     this.publish({ kind: 'working', contactName: operation.contactName });
     let fresh: AppContact;
     try {
@@ -63,6 +98,7 @@ export class DurableEvaluationWorkflow {
         this.publish({ kind: 'durable-pending', journal: existing, latest: fresh });
         return null;
       }
+      evaluationDueDate(operation.history.timestamp, operation.months);
       if (!operation.expectedEtag || fresh.etag !== operation.expectedEtag || operation.taskComment.length > 7000) {
         throw new Error('Stale evaluation form or invalid input');
       }
@@ -88,6 +124,21 @@ export class DurableEvaluationWorkflow {
     try {
       const fresh = await this.api.fetchContact(contactId);
       const journal = readEvaluationJournal(fresh);
+      const previous = this.deferred.get(contactId);
+      if (previous) {
+        if (this.alreadySaved(fresh, previous.journal)) return this.complete(fresh);
+        if (journal?.id === previous.journal.id) {
+          this.publish({ kind: 'working', contactName: journal.operation.contactName });
+          return await this.advance(fresh, journal, previous.knownTaskId);
+        }
+        // Only a reserved (never dispatched by this operation) local attempt
+        // can be forgotten when the remote journal differs or is absent.
+        if (previous.journal.phase !== 'reserved' || previous.knownTaskId) {
+          this.publish({ kind: 'durable-pending', ...previous, latest: fresh });
+          return null;
+        }
+        this.deferred.delete(contactId);
+      }
       if (!journal) return this.complete(fresh);
       this.publish({ kind: 'working', contactName: journal.operation.contactName });
       return await this.advance(fresh, journal);
@@ -108,6 +159,7 @@ export class DurableEvaluationWorkflow {
       if (persisted?.id !== journal.id) {
         // Do not discard an ambiguous/known task just because the journal was externally changed.
         if (journal.phase !== 'reserved' || knownTaskId) return this.hold(journal, knownTaskId);
+        this.deferred.delete(journal.operation.contactId);
         this.publish({ kind: 'idle', error: 'preflight' });
         return null;
       }
@@ -139,7 +191,7 @@ export class DurableEvaluationWorkflow {
       }
       try {
         const op = journal.operation;
-        knownTaskId = await this.api.createFollowUpTask(op.contactName, op.contactId, op.taskComment, op.months, journal.id);
+        knownTaskId = await this.api.createFollowUpTask(op.contactName, op.contactId, op.taskComment, op.months, journal.id, evaluationDueDate(op.history.timestamp, op.months));
         if (!knownTaskId) throw new Error('Task identifier missing');
       } catch {
         return this.hold(journal);

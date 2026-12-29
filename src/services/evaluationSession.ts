@@ -8,7 +8,7 @@ export const evaluationWorkflow = new SessionEvaluationWorkflow(
   googleAuth.subscribeSession,
   token => ({
     fetchContact: id => googleApi.fetchContact(id, token),
-    createFollowUpTask: (name, id, comment, months, operationId) => googleApi.createFollowUpTask(name, id, comment, months, token, operationId),
+    createFollowUpTask: (name, id, comment, months, operationId, dueAt) => googleApi.createFollowUpTask(name, id, comment, months, token, operationId, dueAt),
     updateContactHistory: (contact, history, journal) => googleApi.updateContactHistory(contact, history, token, journal),
     findTasksByMarker: operationId => googleApi.findTasksByMarker(operationId, token, () => {
       if (googleAuth.peekToken() !== token) throw new Error('Session changed');

@@ -160,10 +160,11 @@ export const googleApi = {
     return matches;
   },
 
-  async createFollowUpTask(contactName: string, contactId: string, comment: string, months: number, token: string, operationId?: string): Promise<string> {
+  async createFollowUpTask(contactName: string, contactId: string, comment: string, months: number, token: string, operationId?: string, dueAt?: string): Promise<string> {
 
-    const dueDate = new Date();
-    dueDate.setMonth(dueDate.getMonth() + months);
+    const dueDate = dueAt ? new Date(dueAt) : new Date();
+    if (!dueAt) dueDate.setMonth(dueDate.getMonth() + months);
+    if (!Number.isFinite(dueDate.getTime())) throw new Error('Invalid task due date');
 
     const appUrl = `https://contacts.reisinger.pictures/contacts?id=${encodeURIComponent(contactId)}`;
     

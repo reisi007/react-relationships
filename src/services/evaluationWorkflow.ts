@@ -12,7 +12,7 @@ export interface EvaluationOperation {
 
 export interface WorkflowApi {
   fetchContact(id: string): Promise<AppContact>;
-  createFollowUpTask(name: string, id: string, comment: string, months: number, operationId?: string): Promise<string>;
+  createFollowUpTask(name: string, id: string, comment: string, months: number, operationId?: string, dueAt?: string): Promise<string>;
   updateContactHistory(contact: AppContact, history: EvaluationHistory[], journal?: string | null): Promise<Pick<AppContact, 'etag' | 'sources' | 'userDefined'>>;
   findTasksByMarker?(operationId: string): Promise<string[]>;
 }

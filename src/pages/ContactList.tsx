@@ -115,6 +115,13 @@ export default function ContactList() {
     if (googleAuth.peekToken() === boundSession) setContacts(prev => prev.map(c => c.id === contact.id ? contact : c));
   };
 
+  const canResume = (contact: AppContact) => hasEvaluationJournal(contact) || evaluationWorkflow.hasDeferredContact(contact.id, boundSession);
+
+  const leavePending = () => {
+    const latest = evaluationWorkflow.leavePending(boundSession);
+    if (latest) applyContact(latest);
+  };
+
   const resumeSavedContact = async (id: string) => {
     const result = await evaluationWorkflow.resumeSavedContact(id, boundSession);
     if (result) applyContact(result);
@@ -178,7 +185,10 @@ export default function ContactList() {
               <p>Gespeicherte Vorgänge werden beim erneuten Prüfen sicher fortgesetzt. Bei unklarem Aufgabenergebnis wird nur nach der vorhandenen Aufgabe gesucht, niemals automatisch eine zweite erstellt.</p>
               <p>Falls keine eindeutige Aufgabe gefunden wird, bleibt der Vorgang absichtlich offen. Bitte in Google Tasks prüfen und später erneut prüfen.</p>
             </div>
-            <button type="button" className="btn btn-sm" onClick={() => void resumeContact()}>Vorgang prüfen und fortsetzen</button>
+            <div className="flex gap-2 flex-wrap">
+              <button type="button" className="btn btn-sm" onClick={() => void resumeContact()}>Vorgang prüfen und fortsetzen</button>
+              <button type="button" className="btn btn-sm btn-outline" onClick={leavePending}>Offen lassen und andere Kontakte bearbeiten</button>
+            </div>
           </div>
         )}
         {operationState.kind === 'retry-contact' && (
@@ -259,12 +269,12 @@ export default function ContactList() {
                           </td>
                           <td className="text-right align-middle">
                             <div className="inline-flex gap-2">
-                              {hasEvaluationJournal(contact) && (
+                              {canResume(contact) && (
                                 <button type="button" className="btn btn-warning btn-sm" disabled={operationState.kind !== 'idle'} onClick={() => void resumeSavedContact(contact.id)}>Offenen Vorgang fortsetzen</button>
                               )}
                               <button
                                   onClick={() => openEvaluation(contact, 'BUSINESS')}
-                                  disabled={operationState.kind !== 'idle' || hasEvaluationJournal(contact)}
+                                  disabled={operationState.kind !== 'idle' || canResume(contact)}
                                   className="btn btn-sm btn-secondary btn-outline shadow-sm hover:scale-105 transition-transform"
                                   title="Business Netzwerk evaluieren"
                               >
@@ -272,7 +282,7 @@ export default function ContactList() {
                               </button>
                               <button
                                   onClick={() => openEvaluation(contact, 'PRIVAT')}
-                                  disabled={operationState.kind !== 'idle' || hasEvaluationJournal(contact)}
+                                  disabled={operationState.kind !== 'idle' || canResume(contact)}
                                   className="btn btn-sm btn-primary btn-outline shadow-sm hover:scale-105 transition-transform"
                                   title="Privates Netzwerk evaluieren"
                               >

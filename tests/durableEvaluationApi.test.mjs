@@ -31,10 +31,11 @@ test('marker is appended to task notes on the single POST', async () => {
   globalThis.fetch = async (_url, options) => {
     assert.equal(options.method, 'POST');
     assert.ok(JSON.parse(options.body).notes.split('\n').includes(marker(operationId)));
+    assert.equal(JSON.parse(options.body).due, '2026-04-30T00:00:00.000Z');
     return new Response(JSON.stringify({ id: 'synthetic-task' }));
   };
   try {
-    assert.equal(await googleApi.createFollowUpTask('Mock', 'people/mock', '', 3, 'synthetic', operationId), 'synthetic-task');
+    assert.equal(await googleApi.createFollowUpTask('Mock', 'people/mock', '', 3, 'synthetic', operationId, '2026-04-30T00:00:00.000Z'), 'synthetic-task');
   } finally { globalThis.fetch = previous; }
 });
 

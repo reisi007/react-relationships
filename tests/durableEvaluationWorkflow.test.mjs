@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DurableEvaluationWorkflow } from '../src/services/durableEvaluationWorkflow.ts';
+import { DurableEvaluationWorkflow, evaluationDueDate } from '../src/services/durableEvaluationWorkflow.ts';
 import { buildContactUpdate } from '../src/services/contactUpdate.ts';
 import { readEvaluationJournal } from '../src/services/evaluationJournal.ts';
 import { SessionEvaluationWorkflow } from '../src/services/sessionEvaluationWorkflow.ts';
@@ -13,10 +13,10 @@ const operation = {
   taskComment: 'synthetic', months: 3,
 };
 
-function database() {
+function database(contactId = operation.contactId) {
   let version = 0;
   let remote = {
-    id: operation.contactId, etag: 'v0', sources: [{ type: 'CONTACT', id: 'm', etag: 'v0' }],
+    id: contactId, etag: 'v0', sources: [{ type: 'CONTACT', id: 'm', etag: 'v0' }],
     firstName: 'Mock', lastName: '', email: '', userDefined: [{ key: 'other', value: 'preserve' }], evaluationHistory: [],
   };
   const tasks = [];
@@ -34,8 +34,8 @@ function database() {
       if (loseWrite && loseWrite(journal)) { loseWrite = undefined; throw new Error('response lost'); }
       return structuredClone(remote);
     },
-    async createFollowUpTask(_name, _contact, _comment, _months, operationId) {
-      const task = { id: 'task-' + (tasks.length + 1), operationId };
+    async createFollowUpTask(_name, _contact, _comment, _months, operationId, dueAt) {
+      const task = { id: 'task-' + (tasks.length + 1), operationId, dueAt };
       tasks.push(task);
       if (losePost) { losePost = false; throw new Error('response lost'); }
       return task.id;
@@ -195,4 +195,54 @@ test('positive posting update acknowledgement without a confirmed remote journal
   assert.equal(await new DurableEvaluationWorkflow(api, () => id).start(operation), null);
   assert.equal(d.tasks.length, 0);
   assert.equal(readEvaluationJournal(d.remote).phase, 'reserved');
+});
+
+test('leave-pending releases only the local view; another contact can be evaluated and same contact never replays', async () => {
+  const first = database(), second = database('people/other');
+  const ids = [id, secondId];
+  const api = {
+    fetchContact(contactId) { return (contactId === operation.contactId ? first : second).api.fetchContact(); },
+    createFollowUpTask(name, contactId, comment, months, operationId, dueAt) {
+      return (contactId === operation.contactId ? first : second).api.createFollowUpTask(name, contactId, comment, months, operationId, dueAt);
+    },
+    updateContactHistory(contact, history, journal) {
+      return (contact.id === operation.contactId ? first : second).api.updateContactHistory(contact, history, journal);
+    },
+    async findTasksByMarker(operationId) {
+      return [...await first.api.findTasksByMarker(operationId), ...await second.api.findTasksByMarker(operationId)];
+    },
+  };
+  first.losePost();
+  const workflow = new DurableEvaluationWorkflow(api, () => ids.shift());
+  await workflow.start(operation);
+  // Hide the marker temporarily: safe hold, not a second POST.
+  const posted = first.tasks.pop();
+  assert.equal(await workflow.resumeContact(), null);
+  const oldJournal = JSON.stringify(readEvaluationJournal(first.remote));
+  const before = first.mutations;
+  workflow.leavePending();
+  assert.equal(first.mutations, before);
+  assert.equal(JSON.stringify(readEvaluationJournal(first.remote)), oldJournal);
+  assert.equal(workflow.getSnapshot().kind, 'idle');
+  assert.equal(workflow.hasDeferredContact(operation.contactId), true);
+  assert.ok(await workflow.start({ ...operation, contactId: 'people/other', contactName: 'Another contact' }));
+  assert.equal(second.tasks.length, 1);
+  assert.equal(workflow.hasDeferredContact(operation.contactId), true);
+  assert.equal(await workflow.start(operation), null);
+  assert.equal(workflow.getSnapshot().kind, 'durable-pending');
+  workflow.leavePending();
+  first.tasks.push(posted);
+  assert.ok(await workflow.resumeSavedContact(operation.contactId));
+  assert.equal(first.tasks.length, 1);
+  assert.equal(workflow.hasDeferredContact(operation.contactId), false);
+});
+
+test('due date uses original timestamp across delayed reservation recovery and clamps month end', async () => {
+  const d = database();
+  const original = { ...operation, history: { ...operation.history, timestamp: '2026-01-31T23:59:59Z' } };
+  d.loseWrite(journal => JSON.parse(journal).phase === 'reserved');
+  await new DurableEvaluationWorkflow(d.api, () => id).start(original);
+  assert.ok(await new DurableEvaluationWorkflow(d.api).resumeSavedContact(original.contactId));
+  assert.equal(d.tasks[0].dueAt, '2026-04-30T00:00:00.000Z');
+  assert.equal(evaluationDueDate('2024-08-31T00:00:00Z', 6), '2025-02-28T00:00:00.000Z');
 });

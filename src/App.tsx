@@ -16,7 +16,7 @@ export default function App() {
 
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
-      if (evaluationWorkflow.getSnapshot().kind === 'idle') return;
+      if (evaluationWorkflow.getSnapshot().kind !== 'working') return;
       event.preventDefault();
       event.returnValue = '';
     };
@@ -79,7 +79,7 @@ export default function App() {
           <div className="alert alert-warning mb-4" role="status">
             {operation.kind === 'blocked-session'
               ? 'Die ursprüngliche Anmeldesitzung ist nicht mehr aktiv. Ein laufender Vorgang bleibt im ursprünglichen Konto erhalten.'
-              : 'Ein Vorgang ist noch nicht abgeschlossen. Bitte Seite nicht neu laden. '}
+              : 'Ein Vorgang ist noch offen. Gespeicherte Vorgänge können später in der Kontaktliste fortgesetzt werden. '}
             {operation.kind === 'blocked-session' && isAuthenticated && (
               <button type="button" className="btn btn-sm" onClick={() => evaluationWorkflow.releaseBlockedView(googleAuth.peekToken())}>Aktuelle Kontoansicht öffnen</button>
             )}

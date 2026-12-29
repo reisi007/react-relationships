@@ -8,6 +8,8 @@ interface Coordinator {
   start(operation: EvaluationOperation): Promise<AppContact | null>;
   resumeContact(): Promise<AppContact | null>;
   resumeSavedContact?(contactId: string): Promise<AppContact | null>;
+  leavePending?(): AppContact | null;
+  hasDeferredContact?(id: string): boolean;
 }
 
 type SessionView = EvaluationState | { kind: 'blocked-session' };
@@ -60,7 +62,7 @@ export class SessionEvaluationWorkflow {
     };
     const workflow = this.makeWorkflow({
       fetchContact: async id => { check(); return api.fetchContact(id); },
-      createFollowUpTask: async (name, id, comment, months, operationId) => { check(); return api.createFollowUpTask(name, id, comment, months, operationId); },
+      createFollowUpTask: async (name, id, comment, months, operationId, dueAt) => { check(); return api.createFollowUpTask(name, id, comment, months, operationId, dueAt); },
       updateContactHistory: async (contact, history, journal) => { check(); return api.updateContactHistory(contact, history, journal); },
       findTasksByMarker: async operationId => { check(); if (!api.findTasksByMarker) throw new Error('Task reconciliation unavailable'); return api.findTasksByMarker(operationId); },
     });
@@ -100,5 +102,17 @@ export class SessionEvaluationWorkflow {
     const workflow = this.bound?.session === session ? this.bound.workflow : this.bind(session);
     const result = await workflow.resumeSavedContact?.(contactId);
     return this.getSession() === session ? result ?? null : null;
+  }
+
+  hasDeferredContact(id: string, expectedSession: string | null): boolean {
+    const bound = this.bound;
+    return !!bound && bound.session === expectedSession && this.getSession() === expectedSession &&
+      bound.workflow.hasDeferredContact?.(id) === true;
+  }
+
+  leavePending(expectedSession: string | null): AppContact | null {
+    const bound = this.bound;
+    if (!bound || bound.session !== expectedSession || this.getSession() !== expectedSession) return null;
+    return bound.workflow.leavePending?.() ?? null;
   }
 }
