@@ -2,22 +2,34 @@ import { EvaluationSessionChanged, EvaluationWorkflow } from './evaluationWorkfl
 import type { EvaluationOperation, EvaluationState, WorkflowApi } from './evaluationWorkflow.ts';
 import type { AppContact } from './googleApi';
 
+interface Coordinator {
+  getSnapshot(): EvaluationState;
+  subscribe(listener: () => void): () => void;
+  start(operation: EvaluationOperation): Promise<AppContact | null>;
+  resumeContact(): Promise<AppContact | null>;
+  resumeSavedContact?(contactId: string): Promise<AppContact | null>;
+}
+
 type SessionView = EvaluationState | { kind: 'blocked-session' };
 const idle: SessionView = Object.freeze({ kind: 'idle' });
 const blocked: SessionView = Object.freeze({ kind: 'blocked-session' });
 
 /** An operation belongs to the exact authenticated session which created it. */
 export class SessionEvaluationWorkflow {
-  private bound: { session: string; workflow: EvaluationWorkflow; disconnect: () => void } | null = null;
+  private bound: { session: string; workflow: Coordinator; disconnect: () => void } | null = null;
   private readonly listeners = new Set<() => void>();
   private readonly getSession: () => string | null;
   private readonly subscribeSession: (callback: () => void) => () => void;
   private readonly apiForSession: (session: string) => WorkflowApi;
+  private readonly makeWorkflow: (api: WorkflowApi) => Coordinator;
+  private readonly durable: boolean;
 
-  constructor(getSession: () => string | null, subscribeSession: (callback: () => void) => () => void, apiForSession: (session: string) => WorkflowApi) {
+  constructor(getSession: () => string | null, subscribeSession: (callback: () => void) => () => void, apiForSession: (session: string) => WorkflowApi, makeWorkflow?: (api: WorkflowApi) => Coordinator) {
     this.getSession = getSession;
     this.subscribeSession = subscribeSession;
     this.apiForSession = apiForSession;
+    this.durable = makeWorkflow !== undefined;
+    this.makeWorkflow = makeWorkflow ?? (api => new EvaluationWorkflow(api));
   }
 
   private notify = (): void => {
@@ -40,16 +52,17 @@ export class SessionEvaluationWorkflow {
     return state;
   };
 
-  private bind(session: string): EvaluationWorkflow {
+  private bind(session: string): Coordinator {
     this.bound?.disconnect();
     const api = this.apiForSession(session);
     const check = () => {
       if (this.getSession() !== session) throw new EvaluationSessionChanged('Original authentication session is no longer active');
     };
-    const workflow = new EvaluationWorkflow({
+    const workflow = this.makeWorkflow({
       fetchContact: async id => { check(); return api.fetchContact(id); },
-      createFollowUpTask: async (name, id, comment, months) => { check(); return api.createFollowUpTask(name, id, comment, months); },
-      updateContactHistory: async (contact, history) => { check(); return api.updateContactHistory(contact, history); },
+      createFollowUpTask: async (name, id, comment, months, operationId) => { check(); return api.createFollowUpTask(name, id, comment, months, operationId); },
+      updateContactHistory: async (contact, history, journal) => { check(); return api.updateContactHistory(contact, history, journal); },
+      findTasksByMarker: async operationId => { check(); if (!api.findTasksByMarker) throw new Error('Task reconciliation unavailable'); return api.findTasksByMarker(operationId); },
     });
     this.bound = { session, workflow, disconnect: workflow.subscribe(this.notify) };
     return workflow;
@@ -70,5 +83,22 @@ export class SessionEvaluationWorkflow {
     if (!bound || bound.session !== expectedSession || this.getSession() !== bound.session) return null;
     const result = await bound.workflow.resumeContact();
     return this.getSession() === bound.session ? result : null;
+  }
+
+  releaseBlockedView(expectedSession: string | null): void {
+    // Durable operations are stored remotely in the original account before task creation.
+    // Releasing this view never deletes or changes that journal.
+    if (!this.durable || !expectedSession || this.getSession() !== expectedSession || this.getSnapshot().kind !== 'blocked-session') return;
+    this.bound?.disconnect();
+    this.bound = null;
+    this.notify();
+  }
+
+  async resumeSavedContact(contactId: string, expectedSession: string | null): Promise<AppContact | null> {
+    const session = this.getSession();
+    if (!session || session !== expectedSession || this.getSnapshot().kind !== 'idle') return null;
+    const workflow = this.bound?.session === session ? this.bound.workflow : this.bind(session);
+    const result = await workflow.resumeSavedContact?.(contactId);
+    return this.getSession() === session ? result ?? null : null;
   }
 }
