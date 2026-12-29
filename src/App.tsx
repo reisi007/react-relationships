@@ -1,18 +1,27 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { Routes, Route, Link } from 'react-router-dom';
 import Dashboard from './pages/Dashboard';
 import ContactList from './pages/ContactList';
 import { googleAuth } from './services/googleAuth';
+import { evaluationWorkflow } from './services/evaluationSession';
 
 export default function App() {
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(googleAuth.isAuthenticated());
+  const session = useSyncExternalStore(googleAuth.subscribeSession, googleAuth.getSessionSnapshot);
+  const isAuthenticated = session.authenticated;
+  const operation = useSyncExternalStore(evaluationWorkflow.subscribe, evaluationWorkflow.getSnapshot);
 
   useEffect(() => {
-    const tokenDetected = googleAuth.handleCallback();
-    if (tokenDetected) {
-      // Prevent synchronous state update in effect cascading
-      setTimeout(() => setIsAuthenticated(true), 0);
-    }
+    googleAuth.handleCallback();
+  }, []);
+
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => {
+      if (evaluationWorkflow.getSnapshot().kind === 'idle') return;
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
   }, []);
 
   return (
@@ -64,9 +73,17 @@ export default function App() {
       </header>
 
       <main className="flex-1 container mx-auto p-4 md:p-6">
+        {operation.kind !== 'idle' && (
+          <div className="alert alert-warning mb-4" role="status">
+            {operation.kind === 'blocked-session'
+              ? 'Ein ausstehender Vorgang kann erst in seiner ursprünglichen Anmeldesitzung fortgesetzt werden. Keine weiteren Bewertungen starten.'
+              : 'Ein Vorgang ist noch nicht abgeschlossen. Bitte Seite nicht neu laden. '}
+            <Link className="link" to="/contacts">Zur Kontaktliste</Link>
+          </div>
+        )}
         <Routes>
-          <Route path="/" element={<Dashboard />} />
-          <Route path="/contacts" element={<ContactList />} />
+          <Route path="/" element={<Dashboard key={session.revision} />} />
+          <Route path="/contacts" element={<ContactList key={session.revision} />} />
         </Routes>
       </main>
     </div>
