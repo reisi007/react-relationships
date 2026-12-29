@@ -31,6 +31,45 @@ interface GooglePerson {
   userDefined?: UserDefined[];
 }
 
+function toContact(person: GooglePerson, strictHistory = false): AppContact {
+  const names = person.names?.[0] || {};
+  const emails = person.emailAddresses?.[0] || {};
+  const userDefined = person.userDefined ?? [];
+  const historyField = userDefined.find(field => field.key === HISTORY_KEY);
+  let evaluationHistory: EvaluationHistory[] = [];
+
+  if (historyField) {
+    try {
+      const parsed: unknown = JSON.parse(historyField.value);
+      if (!Array.isArray(parsed) || !parsed.every(entry =>
+        entry && typeof entry === 'object' && typeof entry.timestamp === 'string' &&
+        typeof entry.score === 'number' && typeof entry.tier === 'number' &&
+        (entry.sphere === 'PRIVAT' || entry.sphere === 'BUSINESS') &&
+        typeof entry.comment === 'string' &&
+        (entry.taskId === undefined || typeof entry.taskId === 'string'))) {
+        throw new Error('Invalid evaluation history');
+      }
+      evaluationHistory = parsed;
+    } catch (error) {
+      if (strictHistory) throw error;
+      console.warn('Could not parse evaluation history', error);
+    }
+  }
+
+  return {
+    id: person.resourceName,
+    etag: person.etag,
+    sources: person.metadata?.sources ?? [],
+    userDefined,
+    firstName: names.givenName || '',
+    lastName: names.familyName || '',
+    email: emails.value || 'Keine E-Mail',
+    evaluationHistory: evaluationHistory.sort(
+      (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+    ),
+  };
+}
+
 export const googleApi = {
   async fetchContacts(): Promise<AppContact[]> {
     const token = googleAuth.getToken();
@@ -51,35 +90,20 @@ export const googleApi = {
     const data = await response.json();
     const connections = data.connections || [];
 
-    return connections.map((person: GooglePerson) => {
-      const names = person.names?.[0] || {};
-      const emails = person.emailAddresses?.[0] || {};
-      const userDefined = person.userDefined || [];
+    return connections.map((person: GooglePerson) => toContact(person));
+  },
 
-      let evaluationHistory: EvaluationHistory[] = [];
-      const historyField = userDefined.find((field: { key: string; value: string }) => field.key === HISTORY_KEY);
-      
-      if (historyField && historyField.value) {
-        try {
-          evaluationHistory = JSON.parse(historyField.value);
-        } catch (e: unknown) {
-          console.warn('Could not parse evaluation history for', names.displayName, e);
-        }
-      }
-
-      return {
-        id: person.resourceName,
-        etag: person.etag,
-        sources: person.metadata?.sources ?? [],
-        userDefined,
-        firstName: names.givenName || '',
-        lastName: names.familyName || '',
-        email: emails.value || 'Keine E-Mail',
-        evaluationHistory: evaluationHistory.sort(
-          (a: EvaluationHistory, b: EvaluationHistory) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
-        )
-      };
-    });
+  async fetchContact(resourceName: string): Promise<AppContact> {
+    const token = googleAuth.getToken();
+    if (!token) throw new Error('Not authenticated');
+    const response = await fetch(
+      `https://people.googleapis.com/v1/${resourceName}?personFields=metadata,names,emailAddresses,userDefined`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (!response.ok) throw new Error('Failed to reload contact');
+    const data: GooglePerson = await response.json();
+    if (data.resourceName !== resourceName) throw new Error('Contact identity changed');
+    return toContact(data, true);
   },
 
   async updateContactHistory(contact: AppContact, history: EvaluationHistory[]): Promise<Pick<AppContact, 'etag' | 'sources' | 'userDefined'>> {
@@ -142,7 +166,8 @@ export const googleApi = {
       throw new Error('Failed to create Google Task');
     }
 
-    const data = await response.json();
-    return data.id; // Return the taskId
+    const data: { id?: unknown } = await response.json();
+    if (typeof data.id !== 'string' || !data.id) throw new Error('Missing task identifier');
+    return data.id;
   }
 }
