@@ -11,6 +11,7 @@ interface DashboardContact {
 }
 
 export default function Dashboard() {
+  const [boundSession] = useState(googleAuth.peekToken);
   const [activeSphere, setActiveSphere] = useState<'PRIVAT' | 'BUSINESS'>('PRIVAT');
   const [selectedTier, setSelectedTier] = useState<number | null>(null);
   const [contacts, setContacts] = useState<AppContact[]>([]);
@@ -18,11 +19,11 @@ export default function Dashboard() {
 
   useEffect(() => {
     const fetchContacts = async () => {
-      if (googleAuth.isAuthenticated()) {
+      if (boundSession && googleAuth.peekToken() === boundSession) {
         setIsLoading(true);
         try {
-          const data = await googleApi.fetchContacts();
-          setContacts(data);
+          const data = await googleApi.fetchContacts(boundSession);
+          if (googleAuth.peekToken() === boundSession) setContacts(data);
         } catch (error) {
           console.error("Failed to load contacts for dashboard", error);
         } finally {
@@ -31,7 +32,7 @@ export default function Dashboard() {
       }
     };
     fetchContacts();
-  }, []);
+  }, [boundSession]);
 
   const categorizedContacts = useMemo(() => {
     const result: Record<'PRIVAT' | 'BUSINESS', DashboardContact[]> = { PRIVAT: [], BUSINESS: [] };
@@ -71,7 +72,7 @@ export default function Dashboard() {
     4: { title: 'Stufe 4: Lose Bekanntschaften', desc: 'Reine Beobachter oder reaktivierte Kontakte (Score < 40%)' },
   };
 
-  if (!googleAuth.isAuthenticated()) {
+  if (!boundSession || googleAuth.peekToken() !== boundSession) {
     return (
         <div className="hero min-h-[60vh] bg-base-100 rounded-3xl border border-base-300 shadow-sm mt-4">
           <div className="hero-content text-center max-w-2xl">
