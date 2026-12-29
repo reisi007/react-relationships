@@ -11,7 +11,7 @@ export default function App() {
   const operation = useSyncExternalStore(evaluationWorkflow.subscribe, evaluationWorkflow.getSnapshot);
 
   useEffect(() => {
-    googleAuth.handleCallback();
+    googleAuth.initialize();
   }, []);
 
   useEffect(() => {
@@ -62,7 +62,8 @@ export default function App() {
               </button>
             ) : (
               <button 
-                onClick={() => googleAuth.login()} 
+                onClick={() => googleAuth.login()}
+                disabled={session.status === 'authorizing'} 
                 className="btn btn-sm btn-primary font-semibold shadow-xs"
               >
                 Mit Google anmelden
@@ -73,6 +74,7 @@ export default function App() {
       </header>
 
       <main className="flex-1 container mx-auto p-4 md:p-6">
+        {session.status === 'error' && <div className="alert alert-error mb-4" role="alert">Google-Anmeldung fehlgeschlagen oder erforderliche Freigaben fehlen. Bitte erneut versuchen.</div>}
         {operation.kind !== 'idle' && (
           <div className="alert alert-warning mb-4" role="status">
             {operation.kind === 'blocked-session'
