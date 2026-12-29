@@ -1,6 +1,4 @@
-import { googleAuth } from './googleAuth';
-
-import { buildContactUpdate, HISTORY_KEY, type ContactSource, type UserDefined } from './contactUpdate';
+import { buildContactUpdate, HISTORY_KEY, type ContactSource, type UserDefined } from './contactUpdate.ts';
 
 export interface EvaluationHistory {
   timestamp: string;
@@ -71,9 +69,7 @@ function toContact(person: GooglePerson, strictHistory = false): AppContact {
 }
 
 export const googleApi = {
-  async fetchContacts(): Promise<AppContact[]> {
-    const token = googleAuth.getToken();
-    if (!token) throw new Error('Not authenticated');
+  async fetchContacts(token: string): Promise<AppContact[]> {
 
     // Fetch up to 1000 contacts for the MVP
     const response = await fetch(
@@ -93,9 +89,7 @@ export const googleApi = {
     return connections.map((person: GooglePerson) => toContact(person));
   },
 
-  async fetchContact(resourceName: string): Promise<AppContact> {
-    const token = googleAuth.getToken();
-    if (!token) throw new Error('Not authenticated');
+  async fetchContact(resourceName: string, token: string): Promise<AppContact> {
     const response = await fetch(
       `https://people.googleapis.com/v1/${resourceName}?personFields=metadata,names,emailAddresses,userDefined`,
       { headers: { Authorization: `Bearer ${token}` } }
@@ -106,9 +100,7 @@ export const googleApi = {
     return toContact(data, true);
   },
 
-  async updateContactHistory(contact: AppContact, history: EvaluationHistory[]): Promise<Pick<AppContact, 'etag' | 'sources' | 'userDefined'>> {
-    const token = googleAuth.getToken();
-    if (!token) throw new Error('Not authenticated');
+  async updateContactHistory(contact: AppContact, history: EvaluationHistory[], token: string): Promise<Pick<AppContact, 'etag' | 'sources' | 'userDefined'>> {
 
     const updateBody = buildContactUpdate(contact.sources, contact.userDefined, history);
 
@@ -138,9 +130,7 @@ export const googleApi = {
     };
   },
 
-  async createFollowUpTask(contactName: string, contactId: string, comment: string, months: number): Promise<string> {
-    const token = googleAuth.getToken();
-    if (!token) throw new Error('Not authenticated');
+  async createFollowUpTask(contactName: string, contactId: string, comment: string, months: number, token: string): Promise<string> {
 
     const dueDate = new Date();
     dueDate.setMonth(dueDate.getMonth() + months);
